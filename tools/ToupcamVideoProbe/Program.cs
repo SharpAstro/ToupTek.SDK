@@ -880,7 +880,7 @@ internal static class Program
     /// speed level, 8 bits at the Saturn window, taken in turn in <paramref name="segment"/>-long segments for
     /// <paramref name="rounds"/> rounds from a reset, so the camera's good and bad spells fall on both: one with the heap
     /// quiet (only the probe's own reads), one with a thread that keeps about 300 MB of small objects alive, replaces a
-    /// slice of them and forces a blocking, compacting gen-2 collection every 500 ms, which stops every managed thread,
+    /// slice of them and forces a blocking, compacting gen-2 collection at least 500 ms apart (the timer restarts after each collect), which stops every managed thread,
     /// the SDK's callbacks into the binding included. A stall is recovered as the soak does; each says how long the GC
     /// paused in the 3 s before it was seen. If the pressure cell stalls far more often, GC pauses can cause a stall.
     /// </summary>
@@ -888,7 +888,7 @@ internal static class Program
     {
         Console.WriteLine();
         Console.WriteLine($"== gcsoak: 8-bit {RoiWidth}x{RoiHeight} at ({RoiX}, {RoiY}), gain {Gain}, 5 ms at the top speed level, "
-            + $"quiet heap against forced blocking gen-2 collections every 500 ms, {segment.TotalSeconds:F0} s segments alternating, {rounds} rounds, from a reset; "
+            + $"quiet heap against forced blocking gen-2 collections at least 500 ms apart, {segment.TotalSeconds:F0} s segments alternating, {rounds} rounds, from a reset; "
             + $"{(System.Runtime.GCSettings.IsServerGC ? "server" : "workstation")} GC, latency mode {System.Runtime.GCSettings.LatencyMode}");
         var stop = false;
         var pressure = new Thread(() =>
@@ -962,7 +962,7 @@ internal static class Program
         {
             var wall = cell.Seconds + cell.RecoverySeconds;
             Console.WriteLine($"| {cell.Label} | {cell.Seconds:F0} s | {(cell.Seconds > 0 ? cell.Frames / cell.Seconds : 0):F1} | {(wall > 0 ? cell.Frames / wall : 0):F1} "
-                + $"| {cell.Dropped} | {cell.Stalls} | {(cell.Seconds > 0 ? cell.Stalls * 3600 / cell.Seconds : 0):F0} "
+                + $"| {cell.Dropped}{(cell.UnknownDrops > 0 ? $" (+{cell.UnknownDrops} unknown)" : "")} | {cell.Stalls} | {(cell.Seconds > 0 ? cell.Stalls * 3600 / cell.Seconds : 0):F0} "
                 + $"| {(cell.Stalls > 0 ? (cell.Seconds / cell.Stalls).ToString("F0", CultureInfo.InvariantCulture) : "none")} "
                 + $"| {(cell.Stalls > 0 ? (cell.Frames / cell.Stalls).ToString(CultureInfo.InvariantCulture) : "none")} "
                 + $"| {cell.Gen0}/{cell.Gen1}/{cell.Gen2} | {cell.GcPauseMs / 1000:F1} s | {(cell.Seconds > 0 ? cell.GcPauseMs / cell.Seconds : 0):F0} ms "
