@@ -299,11 +299,11 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- sizes
   at it, a 5 ms stream switched to it, and a stream at it switched to 5 ms, each read for 30 s
   (`--seconds`); every long frame printed with its time, every fault with its time.
 - **sizes**: single exposures, no stream. At bin 1, 2 and 3, in 8 and 16 bits: the whole sensor, a
-  sub-window 2 more than a multiple of 4 (642x482 at bin 1), and an odd one the SDK must round
-  itself (641x481); one 10 ms exposure each, read into a buffer of exactly `get_FinalSize`. `PullFrame`
+  sub-window 2 more than a multiple of 4 (642x482 at bin 1), and an odd one (641x481) that is rounded to even: by the
+  binding at bin 1 (it sends an even window), by the SDK at bins 2 and 3 (the binned frame is odd); one 10 ms exposure each, read into a buffer of exactly `get_FinalSize`. `PullFrame`
   copies a frame only when its frame info's width and height match the final size, so a read that
   succeeds is that match. Then a 2 s exposure cancelled at 50 % and at 95 %, the other depth set, and
-  a 3 s exposure, which must take its own 3 s: sooner, and a late frame of the cancelled one was read.
+  a 3 s exposure, which must take its own 3 s: sooner, and a late frame of the cancelled one was read. A body of 8 bits or fewer skips the 16-bit cases and these switches, and says so.
 
 Exit code 0 when everything passed, 1 when anything failed, 2 with no camera. Measured 2026-10-15 on
 the G3M678M, straight after a reset (11:17): **196.8 fps** in 8 bits at 5 ms on three fresh opens
@@ -315,8 +315,8 @@ frame. See "Stalls under video" for the periods when it stalled.
 The sizes arm, 2026-11-29 on the same G3M678M (SDK 60.32549): all 18 frames read at their final size,
 which is the frame info's (3840x2160, 642x482 and 640x480 at bin 1; 1920x1080, 322x242 and 320x240 at
 bin 2; 1280x720, 214x162 and 212x160 at bin 3; each in 8 and 16 bits, ready in 79 to 149 ms). The
-odd requests came back rounded down to even, 213x161 at bin 3 as 212x160, and the frame said so too.
-After each of the four cancels the next 3 s exposure was ready at 3,083 to 3,092 ms: no late frame.
+odd requests came back rounded down to even (641x481 at bin 1 by the binding, 213x161 at bin 3 as 212x160 by the SDK), and the frame said so too.
+After each of the four cancels the next 3 s exposure was ready at 3,083 to 3,092 ms: no frame arrived after the next trigger (a late frame landing before it would have been flushed, so none being produced is not shown; the likely reason is `TOUPCAM_OPTION_TRIGGER_CANCEL_MODE`, default 0 "no frame", which the binding never sets).
 
 ## The speed level, and whether to adapt it
 

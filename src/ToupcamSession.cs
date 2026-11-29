@@ -374,11 +374,12 @@ internal sealed unsafe partial class ToupcamSession
 
                 // Measured on the G3M678M (2026-11-29, the probe's sizes arm, SDK 60.32549): a CURRENT frame reports exactly
                 // the get_FinalSize width and height at bin 1, 2 and 3, on the whole sensor, on a sub-window off the 4 px grid
-                // and on one the SDK rounds itself (213x161 at bin 3 is 212x160), in 8 and 16 bits. If another body reports
+                // and on odd ones rounded to even (641x481 at bin 1 by the binding, 213x161 at bin 3 as 212x160 by the SDK), in 8 and 16 bits. If another body reports
                 // other dimensions, the good frame is dropped here, the next pull finds the queue empty and returns E_PENDING,
                 // which the caller maps to ExposureInProgress: a read that never completes, not GeneralError.
                 // The info carries no bit depth, so a late frame at the other depth is covered by the flush and the cancel's
-                // drain only. On the G3M678M an exposure cancelled at 50 or 95 % delivered no late frame to the next one.
+                // drain only. On the G3M678M an exposure cancelled at 50 or 95 % delivered no frame after the next trigger (a frame landing
+                // before it would have been flushed; TOUPCAM_OPTION_TRIGGER_CANCEL_MODE defaults to 0, no frame, and is never set).
                 if (*(uint*)(info + FRAMEINFO_WIDTH_OFFSET) == (uint)width && *(uint*)(info + FRAMEINFO_HEIGHT_OFFSET) == (uint)height)
                 {
                     Buffer.MemoryCopy(scratch, (void*)buffer, bytes, bytes);
