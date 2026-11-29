@@ -127,22 +127,34 @@ internal static class Program
             Console.WriteLine($"sensor {maxW}x{maxH}, bit depth {camera.BitDepth}");
             Check(camera.SetControlValue(CMOSControlType.Gain, Gain), "set the gain");
             Check(camera.SetControlValue(CMOSControlType.Exposure, 10_000), "set a 10 ms exposure");
+            // SetROIFormat refuses RAW16 on a body of 8 bits or fewer, so its 16-bit cases and the depth switches (which need
+            // both depths) would only print FAIL or throw: skip them, and say so.
+            var has16 = camera.BitDepth > 8;
+            if (!has16)
+            {
+                Console.WriteLine($"bit depth {camera.BitDepth}: RAW16 is refused by the binding, so the 16-bit cases and the depth switches are skipped");
+            }
+
             foreach (var bin in new[] { 1, 2, 3 })
             {
-                foreach (var bits16 in new[] { false, true })
+                foreach (var bits16 in has16 ? new[] { false, true } : new[] { false })
                 {
                     ok &= SizeCase(camera, bin, bits16, maxW / bin & ~1, maxH / bin & ~1, 0, 0, "whole sensor");
                     // 642x482 at bin 1, 322x242 at bin 2, 214x162 at bin 3: on the 2 px step, off the 4 px grid.
                     ok &= SizeCase(camera, bin, bits16, (640 / bin & ~3) + 2, (480 / bin & ~3) + 2, 102, 54, "sub-window");
-                    // Odd binned sizes, which the binding sends as an even sensor window that does not divide by the bin
-                    // (213 at bin 3 is 638 photosites): the SDK rounds the binned frame itself, the manual's "640/3 to get 212".
+                    // Odd binned sizes. At bin 1 the binding sends (width * bin) & ~1, so 641x481 goes out as 640x480 and the SDK
+                    // is never given an odd size. At bin 2 (321 on a 642 window) and bin 3 (213 on 638 photosites) the window is
+                    // even but the binned frame is odd: the SDK rounds that itself, the manual's "640/3 to get 212".
                     ok &= SizeCase(camera, bin, bits16, 640 / bin | 1, 480 / bin | 1, 102, 54, "odd sub-window");
                 }
             }
 
-            foreach (var (fromBits16, cancelAt) in new[] { (true, 0.5), (true, 0.95), (false, 0.5), (false, 0.95) })
+            if (has16)
             {
-                ok &= DepthSwitchCase(camera, fromBits16, cancelAt);
+                foreach (var (fromBits16, cancelAt) in new[] { (true, 0.5), (true, 0.95), (false, 0.5), (false, 0.95) })
+                {
+                    ok &= DepthSwitchCase(camera, fromBits16, cancelAt);
+                }
             }
         }
         finally
@@ -166,7 +178,8 @@ internal static class Program
         }
 
         var shot = ExposeAt(camera, finalW, finalH, bits16);
-        var rounded = finalW != width || finalH != height ? " (the SDK rounded it)" : "";
+        var rounder = bin == 1 ? "the binding rounded it to even" : "the SDK rounded the binned frame";
+        var rounded = finalW != width || finalH != height ? $" ({rounder})" : "";
         Console.WriteLine($"{label}: get_FinalSize {finalW}x{finalH}{rounded}; {shot.What}  {(shot.Ok ? "PASS" : "FAIL")}");
         return shot.Ok;
     }
@@ -186,6 +199,10 @@ internal static class Program
         Check(camera.SetROIFormat(width, height, 1, fromBits16 ? PixelDataFormat.RAW8 : PixelDataFormat.RAW16), "set the other depth");
         Check(camera.SetControlValue(CMOSControlType.Exposure, NextUs), "set the next exposure");
         var shot = ExposeAt(camera, width, height, !fromBits16);
+        // Only "not ready before 95 % of its exposure" is tested. A late frame of the cancelled exposure that landed before
+        // the next trigger is removed by the depth-change flush and the drain's CancelExposure flags, so this shows that no
+        // frame arrives after the next trigger, not that none was produced. The likely reason it is none:
+        // TOUPCAM_OPTION_TRIGGER_CANCEL_MODE defaults to 0, "no frame" (toupcam.h), and the binding never sets it.
         var early = shot.ReadyMs < NextUs / 1000.0 * 0.95;
         var passed = shot.Ok && !early;
         Console.WriteLine($"{label}: stop {stop}; {shot.What}{(early ? "; ready BEFORE its exposure, so a late frame of the cancelled one was read" : "")}  {(passed ? "PASS" : "FAIL")}");
