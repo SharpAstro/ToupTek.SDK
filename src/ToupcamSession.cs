@@ -372,12 +372,13 @@ internal sealed unsafe partial class ToupcamSession
                     return hr == E_INVALIDARG ? E_FAIL : hr;
                 }
 
-                // Not yet measured on a camera: that a CURRENT frame reports exactly the get_FinalSize width and height
-                // at bin 1, 2 and 3 and on a sub-window. If a body reports other dimensions, every read drops its good frame.
-                // If a body does report other dimensions, the good frame is dropped here, the next pull finds the queue
-                // empty and returns E_PENDING, which the caller maps to ExposureInProgress: a read that never completes,
-                // not GeneralError. That is the symptom to look for in the bench check.
-                // The info carries no bit depth, so a late frame at the other depth is only covered by the flush.
+                // Measured on the G3M678M (2026-11-29, the probe's sizes arm, SDK 60.32549): a CURRENT frame reports exactly
+                // the get_FinalSize width and height at bin 1, 2 and 3, on the whole sensor, on a sub-window off the 4 px grid
+                // and on one the SDK rounds itself (213x161 at bin 3 is 212x160), in 8 and 16 bits. If another body reports
+                // other dimensions, the good frame is dropped here, the next pull finds the queue empty and returns E_PENDING,
+                // which the caller maps to ExposureInProgress: a read that never completes, not GeneralError.
+                // The info carries no bit depth, so a late frame at the other depth is covered by the flush and the cancel's
+                // drain only. On the G3M678M an exposure cancelled at 50 or 95 % delivered no late frame to the next one.
                 if (*(uint*)(info + FRAMEINFO_WIDTH_OFFSET) == (uint)width && *(uint*)(info + FRAMEINFO_HEIGHT_OFFSET) == (uint)height)
                 {
                     Buffer.MemoryCopy(scratch, (void*)buffer, bytes, bytes);
