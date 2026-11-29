@@ -191,9 +191,12 @@ Measured 2026-10-15 through the DAL's video members (`tools/ToupcamVideoProbe`, 
   were unknown on 2026-11-29 is not established until the arm is run again. This is not a result for
   the bad periods: the quiet cell stalled 0 times too, so the run had no stall of its own and no sign
   the camera was in a period where it stalls. 0 in 901 s allows up to about 12 an hour at 95 percent,
-  against October's 18 an hour (4 in 795 s). The binding's video path has not changed since then, so
-  this is either a good period or something outside the code (the camera had just been plugged in
-  again; the USB connection is not ruled out).
+  against October's 18 an hour (4 in 795 s). One thing in the video path did change after that
+  soak (commit 8ff9dc0, 2026-10-15 17:39): a stream now arms the SDK's no-packet and no-frame
+  timeouts from its exposure (`ArmVideoTimeouts`), where before it kept trigger mode's 1 s and 2 s.
+  At 5 ms they are 1,005 ms and 2,005 ms against 1,000 and 2,000, so unlikely to matter, but not
+  ruled out. So this is a good period, the timeouts, or something outside the code (the camera had
+  just been plugged in again; the USB connection is not ruled out).
 - **Frames are lost only where the readout sets the rate**, as a frame with garbage info whose next
   good sequence number skips one: at 2 ms at every speed level, and at 5 ms at levels 1 and 0, whose
   480 rows take 7.6 and 10.2 ms; never at 15 ms, and never at 5 ms at level 2, whose readout (4.98 ms)
