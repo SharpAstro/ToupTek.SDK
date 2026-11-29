@@ -175,16 +175,25 @@ Measured 2026-10-15 through the DAL's video members (`tools/ToupcamVideoProbe`, 
   warning (below): on any answer but `Success` or `Timeout`, stop and start the stream, then close and
   open, then reset. The probe's stress (some 35 stalls, a dozen resets and hard flushes) may itself
   have pushed this body into its bad periods; that is not ruled out.
-- **Garbage collection does not cause them, and on 2026-11-29 there were none.** The probe's gcsoak
-  arm (below), 16:31 to 17:02 on the same G3M678M (SDK 60.32549), 5 ms at level 2 from a reset:
-  the quiet cell streamed 900 s at 197.0 fps with 0 dropped and 0 stalls, its read path doing no
-  collection at all; the pressure cell streamed 901 s at 196.7 fps with 0 dropped and 0 stalls while
-  the GC paused managed threads for 610.5 s (678 ms of every second, 3,488 blocking gen-2
-  collections). The transfer and the SDK's queue run on native threads, so a managed pause far
-  longer than any app's only delays the reader, which catches up. At October's 5 ms, level 2 rate (4
-  stalls in 795 s) the run would have seen about nine. The binding's video path has not changed since
-  then, so this is either a good period or something outside the code (the camera had just been
-  plugged in again; the USB connection is not ruled out).
+- **Garbage collection did not set off a stall in 30 minutes of a good period, and on 2026-11-29 there were none.**
+  The probe's gcsoak arm (below), 16:31 to 17:02 on the same G3M678M (SDK 60.32549), 5 ms at level 2
+  from a reset: the quiet cell streamed 900 s at 197.0 fps with 0 dropped and 0 stalls, its read path
+  doing no collection at all; the pressure cell streamed 901 s at 196.7 fps with 0 dropped and 0 stalls
+  while the GC paused managed threads for 610.5 s (678 ms of every second) across 3,488 gen-2
+  collections, at most about 1,800 of them forced and blocking (the forced one waits 500 ms after each
+  collect; the rest came from the allocation loop and may have been background). The SDK's event
+  callback is managed code (an `UnmanagedCallersOnly` `OnEvent` that pulls into the ring), so a pause
+  suspends it as well as the reader; the 64-slot ring (320 ms at 200 fps) absorbs a pause only in the
+  reader, and the probe keeps the total pause, not the longest single one, so it cannot say how a
+  pause compares with the ring or the SDK's four-frame queue. That 0 dropped under this much pause is
+  surprising, and the gcsoak table printed `Dropped` without the `(+N unknown)` the soak table adds,
+  so a cell whose drop counts were unavailable read as 0: the table now shows it, and whether any
+  were unknown on 2026-11-29 is not established until the arm is run again. This is not a result for
+  the bad periods: the quiet cell stalled 0 times too, so the run had no stall of its own and no sign
+  the camera was in a period where it stalls. 0 in 901 s allows up to about 12 an hour at 95 percent,
+  against October's 18 an hour (4 in 795 s). The binding's video path has not changed since then, so
+  this is either a good period or something outside the code (the camera had just been plugged in
+  again; the USB connection is not ruled out).
 - **Frames are lost only where the readout sets the rate**, as a frame with garbage info whose next
   good sequence number skips one: at 2 ms at every speed level, and at 5 ms at levels 1 and 0, whose
   480 rows take 7.6 and 10.2 ms; never at 15 ms, and never at 5 ms at level 2, whose readout (4.98 ms)
@@ -318,7 +327,7 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- gcsoak --rounds 15 --
 - **gcsoak**: whether garbage-collection pauses set off the stalls. 5 ms at the top speed level, 8 bits
   at the Saturn window, from a reset, in two cells taken in turn in 60 s segments (`--segment`,
   `--rounds`), so the camera's good and bad spells fall on both: the heap quiet, and a thread keeping
-  about 300 MB alive and forcing a blocking, compacting gen-2 collection every 500 ms. Stalls are
+  about 300 MB alive and forcing a blocking, compacting gen-2 collection at least 500 ms apart. Stalls are
   recovered as the soak does; each cell's collections and total GC pause are counted, and each stall
   says how long the GC paused in the 3 s before it.
 
