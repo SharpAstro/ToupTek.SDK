@@ -42,9 +42,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         var arm = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-        if (arm is not ("rate" or "stall" or "pan" or "all" or "soak" or "speedstep" or "recover" or "longexp"))
+        if (arm is not ("rate" or "stall" or "pan" or "all" or "soak" or "speedstep" or "recover" or "longexp" or "sizes"))
         {
-            Console.WriteLine("usage: ToupcamVideoProbe rate|stall|pan|all|soak|speedstep|recover|longexp [--seconds N] [--cycles N] [--rounds N] [--segment S] [--exposure-ms N]");
+            Console.WriteLine("usage: ToupcamVideoProbe rate|stall|pan|all|soak|speedstep|recover|longexp|sizes [--seconds N] [--cycles N] [--rounds N] [--segment S] [--exposure-ms N]");
             return 1;
         }
 
@@ -90,6 +90,11 @@ internal static class Program
             ok &= LongExposureArm(exposureMs, TimeSpan.FromSeconds(seconds));
         }
 
+        if (arm is "sizes")
+        {
+            ok &= SizesArm();
+        }
+
         if (arm is "soak" or "recover")
         {
             ok &= SoakArm(rounds, TimeSpan.FromSeconds(segment), recover: arm is "recover");
@@ -97,6 +102,145 @@ internal static class Program
 
         Console.WriteLine(ok ? "ALL PASSED" : "SOME CHECKS FAILED");
         return ok ? 0 : 1;
+    }
+
+    // ---- Sizes ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether a CURRENT single frame reports exactly the <c>get_FinalSize</c> width and height (ToupTek.SDK#10's review
+    /// points R2.1 and R2.5): at bin 1, 2 and 3, on the whole sensor and on a sub-window whose binned size is 2 more than a
+    /// multiple of 4, in 8 and 16 bits, one exposure each through the DAL members as TianWen reads a frame.
+    /// <c>PullFrame</c> copies a frame only when its frame info's width and height match the final size, so a read that
+    /// succeeds is the match; a misfire reads as a frame that never completes (<c>ExposureInProgress</c>) or fails.
+    /// Then the depth switch the frame info cannot see: an exposure cancelled part way, the other depth set, and a longer
+    /// exposure started; it must take its own exposure to be ready, or a late frame of the cancelled one was taken for it.
+    /// </summary>
+    private static bool SizesArm()
+    {
+        Console.WriteLine();
+        Console.WriteLine($"== sizes: each single frame read against get_FinalSize, gain {Gain}, 10 ms; then depth switches after a cancel");
+        var camera = OpenFresh();
+        var ok = true;
+        try
+        {
+            var (maxW, maxH) = (camera.MaxWidth, camera.MaxHeight);
+            Console.WriteLine($"sensor {maxW}x{maxH}, bit depth {camera.BitDepth}");
+            Check(camera.SetControlValue(CMOSControlType.Gain, Gain), "set the gain");
+            Check(camera.SetControlValue(CMOSControlType.Exposure, 10_000), "set a 10 ms exposure");
+            foreach (var bin in new[] { 1, 2, 3 })
+            {
+                foreach (var bits16 in new[] { false, true })
+                {
+                    ok &= SizeCase(camera, bin, bits16, maxW / bin & ~1, maxH / bin & ~1, 0, 0, "whole sensor");
+                    // 642x482 at bin 1, 322x242 at bin 2, 214x162 at bin 3: on the 2 px step, off the 4 px grid.
+                    ok &= SizeCase(camera, bin, bits16, (640 / bin & ~3) + 2, (480 / bin & ~3) + 2, 102, 54, "sub-window");
+                    // Odd binned sizes, which the binding sends as an even sensor window that does not divide by the bin
+                    // (213 at bin 3 is 638 photosites): the SDK rounds the binned frame itself, the manual's "640/3 to get 212".
+                    ok &= SizeCase(camera, bin, bits16, 640 / bin | 1, 480 / bin | 1, 102, 54, "odd sub-window");
+                }
+            }
+
+            foreach (var (fromBits16, cancelAt) in new[] { (true, 0.5), (true, 0.95), (false, 0.5), (false, 0.95) })
+            {
+                ok &= DepthSwitchCase(camera, fromBits16, cancelAt);
+            }
+        }
+        finally
+        {
+            _ = camera.Close();
+        }
+
+        return ok;
+    }
+
+    private static bool SizeCase(ToupcamCamera camera, int bin, bool bits16, int width, int height, int x, int y, string what)
+    {
+        var label = $"bin {bin}, {(bits16 ? 16 : 8),2}-bit, {what} {width}x{height} at ({x}, {y})";
+        var set = camera.SetROIFormat(width, height, bin, bits16 ? PixelDataFormat.RAW16 : PixelDataFormat.RAW8);
+        var start = set is CMOSErrorCode.Success ? camera.SetStartPosition(x, y) : set;
+        var format = camera.GetROIFormat(out var finalW, out var finalH, out _, out _);
+        if (set is not CMOSErrorCode.Success || start is not CMOSErrorCode.Success || format is not CMOSErrorCode.Success)
+        {
+            Console.WriteLine($"{label}: set {set}, start {start}, get_FinalSize {format}  FAIL");
+            return false;
+        }
+
+        var shot = ExposeAt(camera, finalW, finalH, bits16);
+        var rounded = finalW != width || finalH != height ? " (the SDK rounded it)" : "";
+        Console.WriteLine($"{label}: get_FinalSize {finalW}x{finalH}{rounded}; {shot.What}  {(shot.Ok ? "PASS" : "FAIL")}");
+        return shot.Ok;
+    }
+
+    private static bool DepthSwitchCase(ToupcamCamera camera, bool fromBits16, double cancelAt)
+    {
+        const int CancelledUs = 2_000_000;
+        const int NextUs = 3_000_000;
+        var (width, height) = (642, 482);
+        var label = $"{(fromBits16 ? 16 : 8)}-bit 2 s cancelled at {cancelAt * 100:F0} %, then {(fromBits16 ? 8 : 16)}-bit 3 s";
+        Check(camera.SetROIFormat(width, height, 1, fromBits16 ? PixelDataFormat.RAW16 : PixelDataFormat.RAW8), "set the first depth");
+        Check(camera.SetStartPosition(102, 54), "set the window start");
+        Check(camera.SetControlValue(CMOSControlType.Exposure, CancelledUs), "set the cancelled exposure");
+        Check(camera.StartLightExposure(), "start the exposure to cancel");
+        Thread.Sleep(TimeSpan.FromMicroseconds(CancelledUs * cancelAt));
+        var stop = camera.StopExposure();
+        Check(camera.SetROIFormat(width, height, 1, fromBits16 ? PixelDataFormat.RAW8 : PixelDataFormat.RAW16), "set the other depth");
+        Check(camera.SetControlValue(CMOSControlType.Exposure, NextUs), "set the next exposure");
+        var shot = ExposeAt(camera, width, height, !fromBits16);
+        var early = shot.ReadyMs < NextUs / 1000.0 * 0.95;
+        var passed = shot.Ok && !early;
+        Console.WriteLine($"{label}: stop {stop}; {shot.What}{(early ? "; ready BEFORE its exposure, so a late frame of the cancelled one was read" : "")}  {(passed ? "PASS" : "FAIL")}");
+        _ = camera.SetControlValue(CMOSControlType.Exposure, 10_000);
+        return passed;
+    }
+
+    /// <summary>One single exposure at the exposure set now, read into a buffer of exactly the final size.</summary>
+    private static (bool Ok, double ReadyMs, string What) ExposeAt(ToupcamCamera camera, int width, int height, bool bits16)
+    {
+        var bytes = width * height * (bits16 ? 2 : 1);
+        var buffer = Marshal.AllocHGlobal(bytes);
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            var started = camera.StartLightExposure();
+            var status = ExposureStatus.Working;
+            while (started is CMOSErrorCode.Success && status is ExposureStatus.Working && clock.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                Thread.Sleep(1);
+                _ = camera.GetExposureStatus(out status);
+            }
+
+            var readyMs = clock.Elapsed.TotalMilliseconds;
+            var read = status is ExposureStatus.Success ? camera.GetDataAfterExposure(buffer, bytes) : CMOSErrorCode.GeneralError;
+            _ = camera.GetExposureStatus(out var after);
+            var ok = started is CMOSErrorCode.Success && read is CMOSErrorCode.Success;
+            var mean = ok ? MeanOf(buffer, width * height, bits16) : double.NaN;
+            return (ok, readyMs, $"start {started}, {status} after {readyMs:F0} ms, read {read} ({bytes} bytes), then {after}, mean {mean:F1} ADU");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static unsafe double MeanOf(nint buffer, int pixels, bool bits16)
+    {
+        double sum = 0;
+        if (bits16)
+        {
+            foreach (var p in new ReadOnlySpan<ushort>((void*)buffer, pixels))
+            {
+                sum += p;
+            }
+        }
+        else
+        {
+            foreach (var p in new ReadOnlySpan<byte>((void*)buffer, pixels))
+            {
+                sum += p;
+            }
+        }
+
+        return sum / pixels;
     }
 
     // ---- Rate ----------------------------------------------------------------------------------------

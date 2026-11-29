@@ -269,6 +269,7 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- speedstep
 dotnet run --project tools/ToupcamVideoProbe -c Release -- soak --rounds 4 --segment 60
 dotnet run --project tools/ToupcamVideoProbe -c Release -- recover --rounds 10 --segment 60
 dotnet run --project tools/ToupcamVideoProbe -c Release -- longexp --exposure-ms 3000
+dotnet run --project tools/ToupcamVideoProbe -c Release -- sizes
 ```
 
 - **rate**: 640x480 at (1716, 546), gain 2252, 1 s settling then 60 s counted, each run on a fresh
@@ -297,6 +298,12 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- longexp --exposure-ms
 - **longexp**: exposures longer than the stall timeouts (3 s by default, `--exposure-ms`): a stream
   at it, a 5 ms stream switched to it, and a stream at it switched to 5 ms, each read for 30 s
   (`--seconds`); every long frame printed with its time, every fault with its time.
+- **sizes**: single exposures, no stream. At bin 1, 2 and 3, in 8 and 16 bits: the whole sensor, a
+  sub-window 2 more than a multiple of 4 (642x482 at bin 1), and an odd one the SDK must round
+  itself (641x481); one 10 ms exposure each, read into a buffer of exactly `get_FinalSize`. `PullFrame`
+  copies a frame only when its frame info's width and height match the final size, so a read that
+  succeeds is that match. Then a 2 s exposure cancelled at 50 % and at 95 %, the other depth set, and
+  a 3 s exposure, which must take its own 3 s: sooner, and a late frame of the cancelled one was read.
 
 Exit code 0 when everything passed, 1 when anything failed, 2 with no camera. Measured 2026-10-15 on
 the G3M678M, straight after a reset (11:17): **196.8 fps** in 8 bits at 5 ms on three fresh opens
@@ -304,6 +311,12 @@ the G3M678M, straight after a reset (11:17): **196.8 fps** in 8 bits at 5 ms on 
 **200.4** at 2 ms with 13 dropped (1 in 925, reported, not judged; garbage frame info, above); ten pans at
 33 ms each, one frame lost apiece; no stall in 20 cycles; the single exposures each reading their own
 frame. See "Stalls under video" for the periods when it stalled.
+
+The sizes arm, 2026-11-29 on the same G3M678M (SDK 60.32549): all 18 frames read at their final size,
+which is the frame info's (3840x2160, 642x482 and 640x480 at bin 1; 1920x1080, 322x242 and 320x240 at
+bin 2; 1280x720, 214x162 and 212x160 at bin 3; each in 8 and 16 bits, ready in 79 to 149 ms). The
+odd requests came back rounded down to even, 213x161 at bin 3 as 212x160, and the frame said so too.
+After each of the four cancels the next 3 s exposure was ready at 3,083 to 3,092 ms: no late frame.
 
 ## The speed level, and whether to adapt it
 
