@@ -175,6 +175,16 @@ Measured 2026-10-15 through the DAL's video members (`tools/ToupcamVideoProbe`, 
   warning (below): on any answer but `Success` or `Timeout`, stop and start the stream, then close and
   open, then reset. The probe's stress (some 35 stalls, a dozen resets and hard flushes) may itself
   have pushed this body into its bad periods; that is not ruled out.
+- **Garbage collection does not cause them, and on 2026-11-29 there were none.** The probe's gcsoak
+  arm (below), 16:31 to 17:02 on the same G3M678M (SDK 60.32549), 5 ms at level 2 from a reset:
+  the quiet cell streamed 900 s at 197.0 fps with 0 dropped and 0 stalls, its read path doing no
+  collection at all; the pressure cell streamed 901 s at 196.7 fps with 0 dropped and 0 stalls while
+  the GC paused managed threads for 610.5 s (678 ms of every second, 3,488 blocking gen-2
+  collections). The transfer and the SDK's queue run on native threads, so a managed pause far
+  longer than any app's only delays the reader, which catches up. At October's 5 ms, level 2 rate (4
+  stalls in 795 s) the run would have seen about nine. The binding's video path has not changed since
+  then, so this is either a good period or something outside the code (the camera had just been
+  plugged in again; the USB connection is not ruled out).
 - **Frames are lost only where the readout sets the rate**, as a frame with garbage info whose next
   good sequence number skips one: at 2 ms at every speed level, and at 5 ms at levels 1 and 0, whose
   480 rows take 7.6 and 10.2 ms; never at 15 ms, and never at 5 ms at level 2, whose readout (4.98 ms)
@@ -270,6 +280,7 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- soak --rounds 4 --seg
 dotnet run --project tools/ToupcamVideoProbe -c Release -- recover --rounds 10 --segment 60
 dotnet run --project tools/ToupcamVideoProbe -c Release -- longexp --exposure-ms 3000
 dotnet run --project tools/ToupcamVideoProbe -c Release -- sizes
+dotnet run --project tools/ToupcamVideoProbe -c Release -- gcsoak --rounds 15 --segment 60
 ```
 
 - **rate**: 640x480 at (1716, 546), gain 2252, 1 s settling then 60 s counted, each run on a fresh
@@ -304,6 +315,12 @@ dotnet run --project tools/ToupcamVideoProbe -c Release -- sizes
   copies a frame only when its frame info's width and height match the final size, so a read that
   succeeds is that match. Then a 2 s exposure cancelled at 50 % and at 95 %, the other depth set, and
   a 3 s exposure, which must take its own 3 s: sooner, and a late frame of the cancelled one was read. A body of 8 bits or fewer skips the 16-bit cases and these switches, and says so.
+- **gcsoak**: whether garbage-collection pauses set off the stalls. 5 ms at the top speed level, 8 bits
+  at the Saturn window, from a reset, in two cells taken in turn in 60 s segments (`--segment`,
+  `--rounds`), so the camera's good and bad spells fall on both: the heap quiet, and a thread keeping
+  about 300 MB alive and forcing a blocking, compacting gen-2 collection every 500 ms. Stalls are
+  recovered as the soak does; each cell's collections and total GC pause are counted, and each stall
+  says how long the GC paused in the 3 s before it.
 
 Exit code 0 when everything passed, 1 when anything failed, 2 with no camera. Measured 2026-10-15 on
 the G3M678M, straight after a reset (11:17): **196.8 fps** in 8 bits at 5 ms on three fresh opens

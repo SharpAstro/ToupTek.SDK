@@ -42,9 +42,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         var arm = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-        if (arm is not ("rate" or "stall" or "pan" or "all" or "soak" or "speedstep" or "recover" or "longexp" or "sizes"))
+        if (arm is not ("rate" or "stall" or "pan" or "all" or "soak" or "speedstep" or "recover" or "longexp" or "sizes" or "gcsoak"))
         {
-            Console.WriteLine("usage: ToupcamVideoProbe rate|stall|pan|all|soak|speedstep|recover|longexp|sizes [--seconds N] [--cycles N] [--rounds N] [--segment S] [--exposure-ms N]");
+            Console.WriteLine("usage: ToupcamVideoProbe rate|stall|pan|all|soak|speedstep|recover|longexp|sizes|gcsoak [--seconds N] [--cycles N] [--rounds N] [--segment S] [--exposure-ms N]");
             return 1;
         }
 
@@ -93,6 +93,11 @@ internal static class Program
         if (arm is "sizes")
         {
             ok &= SizesArm();
+        }
+
+        if (arm is "gcsoak")
+        {
+            ok &= GcSoakArm(IntOption(args, "--rounds", 15), TimeSpan.FromSeconds(segment));
         }
 
         if (arm is "soak" or "recover")
@@ -865,14 +870,121 @@ internal static class Program
         }
     }
 
+    // ---- GC soak -------------------------------------------------------------------------------------
+
+    /// <summary>Whether the pressure thread is working: set by a GC-pressure cell's segment for its length.</summary>
+    private static bool PressureOn;
+
+    /// <summary>
+    /// Whether garbage-collection pauses set off the stalls at 5 ms (the planetary case). Two cells, both 5 ms at the top
+    /// speed level, 8 bits at the Saturn window, taken in turn in <paramref name="segment"/>-long segments for
+    /// <paramref name="rounds"/> rounds from a reset, so the camera's good and bad spells fall on both: one with the heap
+    /// quiet (only the probe's own reads), one with a thread that keeps about 300 MB of small objects alive, replaces a
+    /// slice of them and forces a blocking, compacting gen-2 collection every 500 ms, which stops every managed thread,
+    /// the SDK's callbacks into the binding included. A stall is recovered as the soak does; each says how long the GC
+    /// paused in the 3 s before it was seen. If the pressure cell stalls far more often, GC pauses can cause a stall.
+    /// </summary>
+    private static bool GcSoakArm(int rounds, TimeSpan segment)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"== gcsoak: 8-bit {RoiWidth}x{RoiHeight} at ({RoiX}, {RoiY}), gain {Gain}, 5 ms at the top speed level, "
+            + $"quiet heap against forced blocking gen-2 collections every 500 ms, {segment.TotalSeconds:F0} s segments alternating, {rounds} rounds, from a reset; "
+            + $"{(System.Runtime.GCSettings.IsServerGC ? "server" : "workstation")} GC, latency mode {System.Runtime.GCSettings.LatencyMode}");
+        var stop = false;
+        var pressure = new Thread(() =>
+        {
+            // About 300 MB in 600,000 objects of 500 bytes, held by reference arrays so marking has work to do.
+            const int Slots = 600_000;
+            var live = new byte[Slots][];
+            var random = new Random(1);
+            for (var i = 0; i < Slots; i++)
+            {
+                live[i] = new byte[500];
+            }
+
+            var forced = Stopwatch.StartNew();
+            while (!Volatile.Read(ref stop))
+            {
+                if (!Volatile.Read(ref PressureOn))
+                {
+                    Thread.Sleep(20);
+                    continue;
+                }
+
+                for (var i = 0; i < 20_000; i++)
+                {
+                    live[random.Next(Slots)] = new byte[500];
+                }
+
+                if (forced.ElapsedMilliseconds >= 500)
+                {
+                    GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                    forced.Restart();
+                }
+            }
+
+            GC.KeepAlive(live);
+        })
+        { IsBackground = true, Name = "GC pressure" };
+        pressure.Start();
+
+        var camera = ResetOnly(OpenFresh());
+        Console.WriteLine($"reset at the start, open again after {SinceReset.Elapsed.TotalSeconds:F1} s");
+        var top = camera.TryGetControlRange(CMOSControlType.BandwidthOverload, out _, out var highest) ? highest : 0;
+        var cells = new List<SoakCell> { new(5000, top), new(5000, top, pressure: true) };
+        var completed = true;
+        try
+        {
+            for (var round = 0; round < rounds; round++)
+            {
+                for (var i = 0; i < cells.Count; i++)
+                {
+                    camera = SoakSegment(camera, cells[(i + round) % cells.Count], segment, round + 1);
+                }
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            completed = false;
+            Console.WriteLine($"GC SOAK ABORTED: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref PressureOn, false);
+            Volatile.Write(ref stop, true);
+            _ = camera.Close();
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("| Cell | Streamed | fps | Delivered fps | Dropped | Stalls | Per hour | Seconds per stall | Frames per stall | Gen 0/1/2 | GC paused | Paused per second | Restart | Reopen | Reset |");
+        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        foreach (var cell in cells)
+        {
+            var wall = cell.Seconds + cell.RecoverySeconds;
+            Console.WriteLine($"| {cell.Label} | {cell.Seconds:F0} s | {(cell.Seconds > 0 ? cell.Frames / cell.Seconds : 0):F1} | {(wall > 0 ? cell.Frames / wall : 0):F1} "
+                + $"| {cell.Dropped} | {cell.Stalls} | {(cell.Seconds > 0 ? cell.Stalls * 3600 / cell.Seconds : 0):F0} "
+                + $"| {(cell.Stalls > 0 ? (cell.Seconds / cell.Stalls).ToString("F0", CultureInfo.InvariantCulture) : "none")} "
+                + $"| {(cell.Stalls > 0 ? (cell.Frames / cell.Stalls).ToString(CultureInfo.InvariantCulture) : "none")} "
+                + $"| {cell.Gen0}/{cell.Gen1}/{cell.Gen2} | {cell.GcPauseMs / 1000:F1} s | {(cell.Seconds > 0 ? cell.GcPauseMs / cell.Seconds : 0):F0} ms "
+                + $"| {cell.Restarted} | {cell.Reopened} | {cell.Reset} |");
+        }
+
+        return completed;
+    }
+
     // ---- Soak ----------------------------------------------------------------------------------------
 
     /// <summary>One cell of the soak matrix and everything measured in it.</summary>
-    private sealed class SoakCell(int exposureUs, int speed)
+    private sealed class SoakCell(int exposureUs, int speed, bool pressure = false)
     {
         public int ExposureUs { get; } = exposureUs;
         public int Speed { get; } = speed;
-        public string Label => $"{ExposureUs / 1000.0,4:0.#} ms, speed {Speed}";
+        public bool Pressure { get; } = pressure;
+        public string Label => $"{ExposureUs / 1000.0,4:0.#} ms, speed {Speed}{(Pressure ? ", GC pressure" : "")}";
+        public int Gen0;
+        public int Gen1;
+        public int Gen2;
+        public double GcPauseMs;
         public double Seconds;
         public long Frames;
         public long Dropped;
@@ -965,8 +1077,13 @@ internal static class Program
         try
         {
             Configure(camera, false, cell.ExposureUs, RoiX, RoiY, cell.Speed);
+            var (gen0, gen1, gen2, paused) = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), GC.GetTotalPauseDuration());
+            Volatile.Write(ref PressureOn, cell.Pressure);
             Check(camera.StartVideoCapture(), "start the stream");
             var clock = Stopwatch.StartNew();
+            // The process's total GC pause every 100 ms of frames, so a stall can say how long the GC held threads before it.
+            var pauses = new Queue<(TimeSpan At, TimeSpan Paused)>();
+            var nextPause = TimeSpan.Zero;
             var lastFrame = TimeSpan.Zero;
             var recovering = TimeSpan.Zero;
             long frames = 0, dropped = 0;
@@ -982,6 +1099,17 @@ internal static class Program
                 {
                     frames++;
                     lastFrame = now;
+                    if (now >= nextPause)
+                    {
+                        pauses.Enqueue((now, GC.GetTotalPauseDuration()));
+                        while (now - pauses.Peek().At > TimeSpan.FromSeconds(3))
+                        {
+                            _ = pauses.Dequeue();
+                        }
+
+                        nextPause = now + TimeSpan.FromMilliseconds(100);
+                    }
+
                     if (now >= nextSample)
                     {
                         samples.Enqueue((now, camera.TryGetDroppedFrames(out var d) ? d : -1));
@@ -1002,6 +1130,8 @@ internal static class Program
                 }
 
                 var latency = now - lastFrame;
+                var gcBefore = pauses.Count > 0 ? (GC.GetTotalPauseDuration() - pauses.Peek().Paused).TotalMilliseconds : double.NaN;
+                var gcSpan = pauses.Count > 0 ? (now - pauses.Peek().At).TotalSeconds : 0;
                 var streamDropped = camera.TryGetDroppedFrames(out var sd) ? sd : -1;
                 var before = streamDropped >= 0 && samples.Count > 0 && samples.Peek().Dropped >= 0 ? streamDropped - samples.Peek().Dropped : -1;
                 if (streamDropped >= 0)
@@ -1026,12 +1156,21 @@ internal static class Program
                 recovering += gap;
                 cell.RecoverySeconds += gap.TotalSeconds;
                 lines.Add($"  stall at {now.TotalSeconds:F1} s ({(code is CMOSErrorCode.Timeout ? "silent" : code.ToString())}, {latency.TotalSeconds:F2} s after the last frame, "
-                    + $"{minutesSinceReset:F1} min after the last reset, {(before >= 0 ? before.ToString(CultureInfo.InvariantCulture) : "n/a")} dropped in the 10 s before): "
+                    + $"{minutesSinceReset:F1} min after the last reset, {(before >= 0 ? before.ToString(CultureInfo.InvariantCulture) : "n/a")} dropped in the 10 s before, "
+                    + $"GC paused {gcBefore:F0} ms in the {gcSpan:F1} s before it was seen): "
                     + $"{how}, streaming again {gap.TotalSeconds:F1} s after the last frame");
                 lastFrame = clock.Elapsed;
                 samples.Clear();
                 nextSample = TimeSpan.Zero;
+                pauses.Clear();
+                nextPause = TimeSpan.Zero;
             }
+
+            Volatile.Write(ref PressureOn, false);
+            cell.Gen0 += GC.CollectionCount(0) - gen0;
+            cell.Gen1 += GC.CollectionCount(1) - gen1;
+            cell.Gen2 += GC.CollectionCount(2) - gen2;
+            cell.GcPauseMs += (GC.GetTotalPauseDuration() - paused).TotalMilliseconds;
 
             if (camera.TryGetDroppedFrames(out var tail))
             {
