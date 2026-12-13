@@ -1,12 +1,19 @@
-# ToupTek.SDK
+# SharpAstro.ToupTek.SDK
 
 ToupTek cameras from .NET, and the rebadged families built on the same SDK, implementing SharpAstro's
-`TianWen.DAL` device abstraction so a ToupTek body is driven by the same code that drives a ZWO, QHY
+[`SharpAstro.TianWen.DAL`](https://www.nuget.org/packages/SharpAstro.TianWen.DAL) device abstraction so a ToupTek body is driven by the same code that drives a ZWO, QHY
 or Player One one.
 
 Vendor SDK: **60.32549.20260908** (`lib/SOURCE.txt` names the zip and its sha256). The package does
 not track that number, because it is a build counter and a date rather than a version, and eleven
 libraries share it.
+
+```bash
+dotnet add package SharpAstro.ToupTek.SDK
+```
+
+Up to 1.6 the package was `ToupTek.SDK`, now deprecated in favour of this id; the assembly and the `ToupTek.SDK`
+namespace kept their names.
 
 ## One binding, eleven libraries
 
