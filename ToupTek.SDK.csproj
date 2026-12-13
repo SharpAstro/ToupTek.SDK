@@ -9,7 +9,10 @@
 	<IsAotCompatible>true</IsAotCompatible>
 	<DebugType>embedded</DebugType>
 	<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-	<PackageId>ToupTek.SDK</PackageId>
+	<!-- The package id carries the org prefix (SharpAstro/.github#20). Up to 1.6 it was
+	     published as ToupTek.SDK, deprecated on nuget.org in favour of this id; the move is why
+	     2.0 is a major release. The assembly, the csproj and the namespace keep their names. -->
+	<PackageId>SharpAstro.ToupTek.SDK</PackageId>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
 	<PackageLicenseFile>LICENSE</PackageLicenseFile>
 	<PackageTags>Astronomy,ToupTek,Toupcam,Altair,Omegon,Camera</PackageTags>
@@ -84,7 +87,7 @@
 	<ProjectReference Include="..\TianWen.DAL\TianWen.DAL.csproj" />
   </ItemGroup>
   <ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)..\TianWen.DAL\TianWen.DAL.csproj')">
-	<PackageReference Include="TianWen.DAL" Version="4.2.*" />
+	<PackageReference Include="SharpAstro.TianWen.DAL" Version="5.0.*" />
   </ItemGroup>
 
 </Project>
